@@ -1,0 +1,109 @@
+name: Import Launcher314 and build R01
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/import-r01.yml'
+permissions:
+  contents: write
+jobs:
+  import-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import pinned upstream and apply R01
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f app/build.gradle.kts ]; then
+            git clone --depth 1 --branch v0.0.29-beta https://github.com/bearinmindcat/Launcher314.git "$RUNNER_TEMP/launcher314"
+            test "$(git -C "$RUNNER_TEMP/launcher314" rev-parse HEAD)" = 3179f66df8925a2a3f9816b7298a794b9e95b932
+            git -C "$RUNNER_TEMP/launcher314" archive HEAD | tar -x -C "$RUNNER_TEMP/launcher314"
+            for path in app docs fastlane gradle gradlew gradlew.bat gradle.properties settings.gradle.kts build.gradle.kts LICENSE PRIVACY_POLICY.md .gitignore; do
+              cp -a "$RUNNER_TEMP/launcher314/$path" .
+            done
+            cp "$RUNNER_TEMP/launcher314/README.md" UPSTREAM_README.md
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          s,n = re.subn(r"    signingConfigs \{.*?\n    \}\n    buildTypes", "    buildTypes", s, flags=re.S)
+          assert n == 1
+          s = re.sub(r'^\s*signingConfig = signingConfigs\.getByName\("release"\)\s*$', '', s, flags=re.M)
+          assert "storePassword" not in s and "keyPassword" not in s
+          s=s.replace('applicationId = "com.bearinmind.launcher314"', 'applicationId = "com.alix1211.kanehome"').replace('versionName = "0.0.29-beta"', 'versionName = "1.0-R01"')
+          p.write_text(s)
+          p=Path("settings.gradle.kts")
+          p.write_text(p.read_text().replace('rootProject.name = "calendar314"', 'rootProject.name = "KaneHome"'))
+          root=Path("app/src/main/java/com/bearinmind/launcher314")
+          p=root/"MainActivity.kt"
+          s=p.read_text()
+          old='isLauncherMode = (launcherEnabled && (isHomeLaunch || navigateTo == null)) ||'
+          assert old in s
+          s=s.replace(old,'isLauncherMode = isHomeLaunch || navigateTo == null ||')
+          s=s.replace('val launcherEnabled = LauncherUtils.isEnabled(this)', 'val launcherEnabled = LauncherUtils.isDefaultLauncher(this)')
+          p.write_text(s)
+          p=Path("app/src/main/res/values/strings.xml")
+          p.write_text(p.read_text().replace('>Launcher314</string>', '>KANE HOME</string>'))
+          # Translate only explicit presentation arguments; do not change data keys or route IDs.
+          words={
+          "Enable Launcher":"기본 홈 앱 설정","Tap to set as default launcher":"눌러서 기본 홈 앱으로 지정",
+          "Swipe up on home screen for apps":"홈 화면에서 위로 밀어 앱 목록 열기",
+          "App Drawer":"앱 서랍","Home Screen":"홈 화면","Settings":"설정",
+          "Additional Home Screen Settings":"홈 화면 추가 설정",
+          "Additional Drawer Settings":"앱 서랍 추가 설정",
+          "Widgets":"위젯","Icon Packs":"아이콘 팩","Fonts":"글꼴","Hide Apps":"앱 숨기기",
+          "Search":"검색","Search apps":"앱 검색","Search apps...":"앱 검색…",
+          "Cancel":"취소","Save":"저장","Done":"완료","Apply":"적용",
+          "Rename":"이름 변경","Delete":"삭제","Remove":"제거","Uninstall":"앱 삭제",
+          "App Info":"앱 정보","Add to Home Screen":"홈 화면에 추가","Add Screen":"화면 추가",
+          "Create Folder":"폴더 만들기","New Folder":"새 폴더","Folder Name":"폴더 이름",
+          "Edit Folder":"폴더 편집","Customize":"꾸미기","Appearance":"화면 디자인",
+          "Background":"배경","Icon Size":"아이콘 크기","Grid Size":"배열 크기",
+          "Text Size":"글자 크기","Color":"색상","Reset":"초기화","Backup":"백업","Restore":"복원",
+          "Wallpaper":"배경화면","Dark Mode":"다크 모드","Sort":"정렬","Alphabetical":"이름순"
+          }
+          count=0
+          pattern=re.compile(r'(\bText\(\s*(?:text\s*=\s*)?|\b(?:title|subtitle|label|contentDescription)\s*=\s*)("([^"\n]*)")')
+          for p in root.rglob("*.kt"):
+            s=p.read_text()
+            def translate(m):
+              global count
+              v=words.get(m.group(3))
+              if v is None: return m.group(0)
+              count+=1
+              return m.group(1)+'"'+v+'"'
+            s2=pattern.sub(translate,s)
+            # Independent broadcast action strings (not Kotlin namespaces).
+            s2=re.sub(r'(?<=")com\.bearinmind\.launcher314\.(ACTION_[A-Z_]+)(?=")',r'com.alix1211.kanehome.\1',s2)
+            if s2!=s:p.write_text(s2)
+          p=Path("app/src/main/AndroidManifest.xml")
+          s=p.read_text().replace('android:label="App Drawer"','android:label="앱 서랍"').replace('com.bearinmind.launcher314.ACTION_OPEN_DRAWER','com.alix1211.kanehome.ACTION_OPEN_DRAWER')
+          p.write_text(s)
+          print("Localized explicit presentation strings:",count)
+          p=Path("README.md")
+          p.write_text(p.read_text().replace("프로젝트 초기화. 원본 전체 소스 이식 및 APK 빌드 검증 전.","R01 소스 이식. 첫 실행 홈 화면 및 주요 UI 한국어화(일부 영어 남음). 빌드 결과는 Actions 참고. 실기기 테스트 전."))
+          PY
+            chmod +x gradlew
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "Import Launcher314 v0.0.29-beta and apply KANE HOME R01"
+            git push origin HEAD:main
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build debug APK
+        run: bash gradlew --no-daemon assembleDebug
+      - name: Stage APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk KANE_HOME_R01.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KANE_HOME_R01
+          path: KANE_HOME_R01.apk
